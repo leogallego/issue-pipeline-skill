@@ -960,33 +960,63 @@ Pass each reviewer:
 
 **Token budget optimization**: for Trivial or Small scope issues, reduce to 2 reviewers (architecture + code-quality only), same as Phase 6.
 
-### Step 3 — Post Review Comments
+### Step 3 — Classify Findings
 
-For each finding, post a line-anchored review comment on the PR:
-- Use MCP `add_comment_to_pending_review` to build a batch review.
+After all reviewers complete, aggregate and deduplicate findings (same as Phase 6), then classify each finding for disposition:
+
+| Disposition | Criteria | Action |
+|---|---|---|
+| **Fix now** | Critical or important severity AND directly related to this PR's changes | Fix in Step 4 |
+| **Fix now (simple)** | Any severity, not directly related to this PR, but simple enough to fix without risk | Fix in Step 4 |
+| **File issue** | Warning, info, or complex unrelated findings that would expand the PR's scope | Create a GitHub issue in Step 5 |
+
+The goal: leave the codebase better than you found it for anything cheap, but don't let the PR grow unbounded with tangential fixes.
+
+### Step 4 — Fix-Review Loop
+
+Fix all findings classified as "fix now" and loop until no critical issues remain.
+
+**Each iteration:**
+1. Fix each "fix now" finding in the worktree.
+2. Commit and push the fixes.
+3. Re-run tests and linters.
+4. Re-fetch the PR diff (it changed).
+5. Re-dispatch reviewers on the updated diff — all 4 angles, not just the ones that found issues (fixes can introduce new problems in any dimension).
+6. Re-classify new findings.
+7. If critical findings remain → loop again.
+8. If no critical findings → exit the loop.
+
+**Circuit breaker:** if 3 consecutive iterations produce critical findings, this is a **chain failure** — the fixes are not converging. Stop the loop, comment on the PR with the unresolvable findings, and proceed to Phase 10 (Cleanup) with a failure status.
+
+If the initial review had no findings classified as "fix now," skip this step entirely.
+
+### Step 5 — File Issues for Deferred Findings
+
+For each finding classified as "file issue":
+1. Create a GitHub issue with:
+   - Title: `<severity>: <finding description> (from PR #<pr_number>)`
+   - Body: the full finding (file, line, rule, description, suggestion) plus a link back to the PR and the specific review comment.
+   - Labels: `debt` or `bug` depending on severity.
+2. Post a reply on the corresponding PR review comment linking to the new issue: `Tracked in #<issue_number>`.
+
+This ensures nothing is silently dropped — every finding either gets fixed or gets tracked.
+
+### Step 6 — Post Review Comments
+
+Post the final review on the PR:
+- Use MCP `add_comment_to_pending_review` to build a batch review with all findings from the last review iteration.
 - Map each finding's `file` and `line` to the PR diff coordinates.
 - After all comments are queued, submit the review:
-  - **Critical findings > 0**: submit with `event: "REQUEST_CHANGES"`.
+  - **Critical findings > 0** (only if chain failure): submit with `event: "REQUEST_CHANGES"`.
   - **Warnings or info only**: submit with `event: "COMMENT"`.
   - **No findings**: submit with `event: "APPROVE"` and body "Automated review passed — no findings."
 
-### Step 4 — Fix Critical Findings (if any)
+If findings were fixed during the loop, also note in each resolved comment thread that the fix was applied and in which commit.
 
-If the review produced critical findings not already caught in Phase 6:
-
-1. Fix each critical finding in the worktree.
-2. Commit and push the fix.
-3. Re-run tests and linters.
-4. Re-run only the review angles that produced criticals, scoped to the fix diff.
-5. Post updated review comments on the PR.
-6. Max 1 fix attempt — if criticals remain after the fix, this is a **chain failure**.
-
-If there are no critical findings, skip this step.
-
-### Step 5 — Update Review Summary
+### Step 7 — Update Review Summary
 
 Update the review summary comment on the PR (posted in Phase 8 Step 5) to include Phase 9 findings:
-- Append a "PR Review (Phase 9)" section with findings, fixes applied, and final status.
+- Append a "PR Review (Phase 9)" section with: findings by angle, which were fixed, which were filed as issues (with issue links), loop iterations, and final status.
 - This ensures the human at Phase 11 (Merge Gate) sees the complete review trail in one place.
 
 ---
@@ -1160,7 +1190,7 @@ Display the report to the user. This is the final output of the pipeline.
 | Tests fail | Phase 5 (implement) | Retry fix 2 times. If still failing → chain failure |
 | Linters fail (unfixable) | Phase 5 (implement) | Retry fix 2 times. If still failing → chain failure |
 | Critical review findings unfixable | Phase 7 (fix) | Retry fix 2 times. If still failing → chain failure |
-| PR review finds new criticals | Phase 9 (PR review) | Fix, push, re-review (1 attempt). If still failing → chain failure |
+| PR review finds criticals | Phase 9 (PR review) | Fix-review loop until no criticals remain. Chain failure after 3 non-converging iterations |
 | Large scope discovered | Phase 3 (plan) | Decompose into sub-PRs via Step 5. Each task follows Phases 5-9 independently |
 
 ### Chain Failure Procedure
