@@ -1,11 +1,11 @@
 ---
 name: issue-pipeline
-description: Autonomous end-to-end issue processing — triage, plan, review, implement, review, fix, PR
+description: Autonomous end-to-end issue processing — triage, plan, review, implement, review, fix, PR, PR review, merge
 ---
 
 # Issue Pipeline
 
-Autonomous issue execution skill. Takes GitHub issue numbers, processes each end-to-end: assess, plan, plan review, implement, implementation review, fix, PR. The only human checkpoint is merge approval.
+Autonomous issue execution skill. Takes GitHub issue numbers, processes each end-to-end: assess, plan, plan review, implement, implementation review, fix, PR, PR review, merge. The only human checkpoint is merge approval.
 
 ## When to Use
 
@@ -43,11 +43,12 @@ Every issue passes through all phases in order. No skipping phases. No "this one
 6. **Implementation Review** — 4-angle parallel review (architecture, code quality, security, skill compliance)
 7. **Fix** — address review findings, re-test, re-review
 8. **Create PR** — commit, push, create PR with full documentation
-9. **Cleanup** — update labels, log results, move to next issue
-10. **Merge Gate** — human reviews and approves PRs
-11. **Sequential Merge** — orchestrate sequential auto-merge with branch updates, clean up worktrees
+9. **PR Review** — multidimensional review on the actual PR, post findings as GitHub review comments
+10. **Cleanup** — update labels, log results, move to next issue
+11. **Merge Gate** — human reviews and approves PRs
+12. **Sequential Merge** — orchestrate sequential auto-merge with branch updates, clean up worktrees
 
-Phase 0 runs once. Phases 1-9 run per issue. Phases 10-11 run once after all PRs are created.
+Phase 0 runs once. Phases 1-10 run per issue. Phases 11-12 run once after all PRs are created.
 
 ---
 
@@ -401,7 +402,7 @@ For each issue:
 
 1. Create a task for tracking: `TaskCreate` with subject `Pipeline: #NNN — <issue title>`.
 2. Set task to `in_progress`.
-3. Execute Phases 1 through 9 (per-issue phases).
+3. Execute Phases 1 through 10 (per-issue phases).
 4. On completion: set task to `completed`.
 5. On skip: update task description with skip reason, set to `completed`.
 6. On failure: update task description with failure details, set to `completed`.
@@ -620,7 +621,7 @@ If the plan was not already split, decompose it manually:
 The decomposed tasks form an **internal chain** for this issue — the same chain semantics from Phase 0 apply:
 - Each task gets its own worktree and branch: `pipeline-issue-NNN-task-T-<slug>`
 - Each task branches from the previous task's branch (stacked PRs)
-- Each task goes through Phases 5-8 independently (implement, review, fix, create PR)
+- Each task goes through Phases 5-9 independently (implement, review, fix, create PR, PR review)
 - All PRs reference the parent issue with `Part of #NNN` in the PR body
 - The last PR in the chain carries `Closes #NNN`
 
@@ -821,7 +822,7 @@ After all reviewers complete:
 | **Critical findings > 0** | Must fix in Phase 7 |
 | **Warnings only** | Fix each warning, or explicitly justify it as an intentional design decision in the PR description. No silent skips. |
 | **Info only** | Non-actionable — include in PR description for reviewer awareness, no action required |
-| **No findings** | Skip Phase 7, proceed directly to Phase 8 |
+| **No findings** | Skip Phase 7, proceed directly to Phase 8 (Create PR) |
 
 ---
 
@@ -931,9 +932,68 @@ Use `gh pr comment <N> --body "<comment>"` or GitHub MCP `add_issue_comment` (wi
 
 ---
 
-## Phase 9: Cleanup
+## Phase 9: PR Review
 
-Runs after each issue completes (or is skipped/failed), regardless of outcome.
+Runs a full multidimensional review on the actual PR after it's been created. This is distinct from Phase 6 (which reviewed the local diff before the PR existed) — Phase 9 reviews the PR as GitHub sees it and posts findings as line-anchored review comments, leaving a permanent review trail for the human reviewer.
+
+### Step 1 — Fetch PR Diff
+
+Get the PR diff from GitHub:
+- Use `gh pr diff <N>` or MCP `pull_request_read` with `method: "get_diff"`.
+- This is the canonical diff — it may differ slightly from the local diff used in Phase 6 if any fixups were committed during Phase 8.
+
+### Step 2 — Dispatch Reviewers
+
+Dispatch the same 4 review angles as Phase 6, using the `reviewer-prompt.md` template:
+
+| # | Angle | Focus |
+|---|-------|-------|
+| 1 | **architecture** | Layer violations, module boundaries, interface contracts, state exposure, DI, naming, file placement |
+| 2 | **code-quality** | Bugs, logic errors, edge cases, duplication, API misuse, resource management |
+| 3 | **security** | Hardcoded secrets, insecure storage, HTTPS enforcement, injection vectors |
+| 4 | **skill-compliance** | Changed files against loaded skills — framework patterns, test patterns, conventions |
+
+Pass each reviewer:
+- The PR diff (from Step 1)
+- The foundation context (including confirmed conventions)
+- Core review skills and dynamically matched skills (same as Phase 6)
+
+**Token budget optimization**: for Trivial or Small scope issues, reduce to 2 reviewers (architecture + code-quality only), same as Phase 6.
+
+### Step 3 — Post Review Comments
+
+For each finding, post a line-anchored review comment on the PR:
+- Use MCP `add_comment_to_pending_review` to build a batch review.
+- Map each finding's `file` and `line` to the PR diff coordinates.
+- After all comments are queued, submit the review:
+  - **Critical findings > 0**: submit with `event: "REQUEST_CHANGES"`.
+  - **Warnings or info only**: submit with `event: "COMMENT"`.
+  - **No findings**: submit with `event: "APPROVE"` and body "Automated review passed — no findings."
+
+### Step 4 — Fix Critical Findings (if any)
+
+If the review produced critical findings not already caught in Phase 6:
+
+1. Fix each critical finding in the worktree.
+2. Commit and push the fix.
+3. Re-run tests and linters.
+4. Re-run only the review angles that produced criticals, scoped to the fix diff.
+5. Post updated review comments on the PR.
+6. Max 1 fix attempt — if criticals remain after the fix, this is a **chain failure**.
+
+If there are no critical findings, skip this step.
+
+### Step 5 — Update Review Summary
+
+Update the review summary comment on the PR (posted in Phase 8 Step 5) to include Phase 9 findings:
+- Append a "PR Review (Phase 9)" section with findings, fixes applied, and final status.
+- This ensures the human at Phase 11 (Merge Gate) sees the complete review trail in one place.
+
+---
+
+## Phase 10: Cleanup
+
+Runs after each issue completes (or is skipped/failed), regardless of outcome. Phase 10 runs regardless of Phase 9 outcome — even if the PR review found issues, cleanup still records the result and moves on.
 
 ### Step 1 — Worktree Handling
 
@@ -970,11 +1030,11 @@ Issue #NNN: FAILED — <phase>, <error summary>
 Check the execution plan:
 - **Next issue in current chain** → branch from current issue's branch (stacked PR).
 - **Current chain complete** → start next chain from `main`.
-- **All chains and standalones complete** → produce the completion report and proceed to Phase 10.
+- **All chains and standalones complete** → produce the completion report and proceed to Phase 11.
 
 ---
 
-## Phase 10: Merge Gate
+## Phase 11: Merge Gate
 
 The human checkpoint. After all per-issue phases complete and all PRs are created, the pipeline presents the full list of PRs for human review before any merging begins.
 
@@ -1009,11 +1069,11 @@ Downstream PRs in the same chain become invalid. The human closes them and can r
 
 ### If the Human Approves
 
-Proceed to Phase 11 (Sequential Merge) with the approved list of PRs.
+Proceed to Phase 12 (Sequential Merge) with the approved list of PRs.
 
 ---
 
-## Phase 11: Sequential Merge
+## Phase 12: Sequential Merge
 
 Orchestrates the sequential auto-merge workflow to avoid wasted CI cycles caused by branch protection rules.
 
@@ -1062,7 +1122,7 @@ The human can intervene at any point during the merge sequence:
 
 ### Post-Merge Worktree Cleanup
 
-After all approved PRs are merged, clean up worktrees that were kept alive during Phase 9:
+After all approved PRs are merged, clean up worktrees that were kept alive during Phase 10:
 
 For each merged PR:
 - Remove the worktree: `ExitWorktree` with `action: "remove"`, or `git worktree remove <path>`.
@@ -1100,7 +1160,8 @@ Display the report to the user. This is the final output of the pipeline.
 | Tests fail | Phase 5 (implement) | Retry fix 2 times. If still failing → chain failure |
 | Linters fail (unfixable) | Phase 5 (implement) | Retry fix 2 times. If still failing → chain failure |
 | Critical review findings unfixable | Phase 7 (fix) | Retry fix 2 times. If still failing → chain failure |
-| Large scope discovered | Phase 3 (plan) | Decompose into sub-PRs via Step 5. Each task follows Phases 5-8 independently |
+| PR review finds new criticals | Phase 9 (PR review) | Fix, push, re-review (1 attempt). If still failing → chain failure |
+| Large scope discovered | Phase 3 (plan) | Decompose into sub-PRs via Step 5. Each task follows Phases 5-9 independently |
 
 ### Chain Failure Procedure
 
@@ -1135,7 +1196,7 @@ In stacked PR chains, a problem in issue N affects all downstream PRs (N+1, N+2,
 | Two issues modify the same file | If they reference each other, DAG detection catches it. If not, the second issue sees the first's changes (stacked branch) and adapts |
 | Input list contains duplicate issue numbers | Deduplicate in Phase 0 Step 1 |
 | Input list contains issues from different repos | Error — pipeline operates on a single repo. Report and stop |
-| CI fails on the PR after creation | Human checks CI during Phase 10 review. Phase 11 waits for CI to pass after branch updates before merging |
+| CI fails on the PR after creation | Human checks CI during Phase 11 review. Phase 12 waits for CI to pass after branch updates before merging |
 | Cycle detected in dependency DAG | Report the cycle (list issue numbers) and stop. Do not process any issues |
 | All issues in the list are skipped | Report "No actionable issues found" and exit with the completion report listing all skips |
 
@@ -1175,6 +1236,6 @@ Each active worktree consumes disk space. The pipeline creates one per issue and
 
 ### Merge Conflicts
 
-Phase 11 handles sequential merging with branch updates (`update_pull_request_branch`) to avoid merge conflicts. If the human bypasses Phase 11 and merges PRs out of order, remaining PRs may need manual rebasing.
+Phase 12 handles sequential merging with branch updates (`update_pull_request_branch`) to avoid merge conflicts. If the human bypasses Phase 12 and merges PRs out of order, remaining PRs may need manual rebasing.
 
 ---

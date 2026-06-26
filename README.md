@@ -2,7 +2,7 @@
 
 Autonomous issue pipeline skill for Claude Code and compatible runtimes.
 
-Takes GitHub issue numbers and processes each one end-to-end through a complete development lifecycle: triage, plan, review, implement, review, fix, PR, merge. No manual orchestration required.
+Takes GitHub issue numbers and processes each one end-to-end through a complete development lifecycle: triage, plan, review, implement, review, fix, PR, PR review, merge. No manual orchestration required.
 
 **Zero-config.** On first run, the skill scans your project and CLAUDE.md, infers your conventions, and asks you to confirm. No manual setup needed.
 
