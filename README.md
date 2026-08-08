@@ -1,5 +1,20 @@
 # issue-pipeline-skill
 
+> **Superseded.** This skill was migrated into
+> [`ai-skills-git`](../ai-skills-git) as **`git-pipeline`** (batch/stacks) and
+> **`git-issue`** (single issue), with shared phase skills
+> (`git-assess`, `git-plan`, `git-implement`, `git-pr`) and
+> remotes-aware **`git-worktree`**.
+>
+> Install/use: `~/Claude/ai-skills-git` → `./scripts/install-cursor.sh` or
+> Claude plugin. Remove old copies of `~/.claude/skills/issue-pipeline` so
+> agents do not load both.
+>
+> See `ai-skills-git/PIPELINE_PLAN.md` for the migration map. This tree is kept
+> for history; new work happens in `ai-skills-git`.
+
+---
+
 Autonomous issue pipeline skill for Claude Code and compatible runtimes.
 
 Takes GitHub issue numbers and processes each one end-to-end through a complete development lifecycle: triage, plan, review, implement, review, fix, PR, PR review, merge. No manual orchestration required.
